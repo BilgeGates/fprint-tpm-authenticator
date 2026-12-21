@@ -2,8 +2,10 @@
  * Copyright (C) 2026 The fprint-tpm-authenticator authors */
 #undef NDEBUG
 #include "fpta/uv.h"
+#include "../src/prompt.h"
 
 #include <assert.h>
+#include <poll.h>
 #include <signal.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -73,6 +75,8 @@ static int method(sd_bus_message *msg, void *ctx, sd_bus_error *error)
         return sd_bus_reply_method_return(msg, "o", DEVICE);
     }
     if (strcmp(name, "Claim") == 0) {
+        const char *user = NULL;
+        assert(sd_bus_message_read(msg, "s", &user) >= 0 && strcmp(user, "alice") == 0);
         if (m->busy_claims > 0) {
             m->busy_claims--;
             return sd_bus_error_set_const(error, SERVICE ".Error.AlreadyInUse", "busy");
@@ -169,6 +173,40 @@ static bool tick(void *ctx)
 }
 
 static bool with_window;
+static fpta_prompt prompt;
+
+static bool prompt_pump(void *ctx, int fd, int events)
+{
+    (void)ctx;
+    (void)poll(&(struct pollfd){.fd = fd, .events = (short)events}, 1, 50);
+    return !tick(NULL);
+}
+
+static bool ui_open(void *ctx, const char *rp_id, fpta_operation op)
+{
+    (void)ctx;
+    fpta_prompt_open(&prompt, rp_id, op, prompt_pump, NULL);
+    return !prompt.cancelled;
+}
+
+static void ui_state(void *ctx, int state, int attempts_left)
+{
+    (void)ctx;
+    fpta_prompt_state(&prompt, state, attempts_left);
+}
+
+static void ui_close(void *ctx)
+{
+    (void)ctx;
+    fpta_prompt_close(&prompt);
+}
+
+static bool refused(void *ctx)
+{
+    (void)ctx;
+    fpta_prompt_process(&prompt);
+    return prompt.cancelled;
+}
 
 static void read_all(int fd, char *out, size_t cap)
 {
@@ -201,8 +239,16 @@ static void scenario(const char *label, const char *statuses, int busy, int canc
     char byte;
     assert(read(ready[0], &byte, 1) == 1);
     cancel_at = cancel > 0 ? now_ms() + (uint64_t)cancel : 0;
-    const fpta_waiter waiter = {.fd = -1, .tick = tick};
+    const fpta_waiter waiter = {.fd = -1,
+                                .tick = tick,
+                                .ui_open = ui_open,
+                                .ui_state = ui_state,
+                                .ui_close = ui_close,
+                                .refused = refused,
+                                .username = "alice"};
+    fpta_prompt_init(&prompt);
     const fpta_uv_result got = fpta_uv_verify("example.com", FPTA_OP_SIGN_IN, &waiter);
+    fpta_prompt_free(&prompt);
     (void)kill(child, SIGTERM);
     (void)waitpid(child, NULL, 0);
     char events[64], shown[64];

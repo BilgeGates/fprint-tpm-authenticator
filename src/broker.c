@@ -132,14 +132,15 @@ static void serve(int listener, int client, uid_t uid)
         if (!user_is_active(uid)) {
             break;
         }
+        /* Before the listener: a restarted fptad may already wait there. */
+        if (fds[1].revents != 0 && !client_to_device(client, uhid)) {
+            break;
+        }
         if (fds[2].revents != 0) {
             const int extra = accept4(listener, NULL, NULL, SOCK_CLOEXEC);
             if (extra >= 0) {
                 (void)close(extra);
             }
-        }
-        if (fds[1].revents != 0 && !client_to_device(client, uhid)) {
-            break;
         }
         if (fds[0].revents != 0 && !device_to_client(uhid, client)) {
             break;

@@ -7,7 +7,7 @@ arch=('x86_64')
 license=('GPL-3.0-or-later')
 depends=('glibc' 'systemd-libs' 'tpm2-tss' 'libcbor' 'openssl' 'fprintd' 'qt6-base')
 makedepends=('cmake' 'pkgconf' 'systemd')
-checkdepends=('libfido2' 'swtpm' 'dbus')
+checkdepends=('libfido2' 'swtpm' 'dbus' 'python')
 optdepends=('libfido2: fpta-hw-check and fpta-security-check'
             'python: fpta-security-check')
 install=fpta.install

@@ -1,84 +1,14 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later
  * Copyright (C) 2026 The fprint-tpm-authenticator authors */
 #undef NDEBUG
+#include "e2e_common.h"
+
 #include <assert.h>
-#include <fido.h>
 #include <fido/es256.h>
-#include <poll.h>
 #include <signal.h>
-#include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
-#include <sys/socket.h>
-#include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
-
-#define CHECK(expr, want)                                                            \
-    do {                                                                             \
-        const int got_ = (expr);                                                     \
-        if (got_ != (want)) {                                                        \
-            fprintf(stderr, "line %d: %s = %s, expected %s\n", __LINE__, #expr,      \
-                    fido_strerr(got_), fido_strerr(want));                           \
-            exit(1);                                                                 \
-        }                                                                            \
-    } while (0)
-
-static int channel = -1;
-static pid_t daemon_pid;
-static fido_dev_t *dev;
-
-static void *io_open(const char *path) { (void)path; return &channel; }
-static void io_close(void *handle) { (void)handle; }
-
-static int io_read(void *handle, unsigned char *buf, size_t len, int ms)
-{
-    (void)handle;
-    struct pollfd p = {.fd = channel, .events = POLLIN};
-    int ready;
-    do {
-        ready = poll(&p, 1, ms < 0 ? 10000 : ms);
-    } while (ready < 0);
-    return ready == 1 ? (int)recv(channel, buf, len, 0) : -1;
-}
-
-static int io_write(void *handle, const unsigned char *buf, size_t len)
-{
-    (void)handle;
-    if (len != 65 || send(channel, buf + 1, 64, 0) != 64) {
-        return -1;
-    }
-    return (int)len;
-}
-
-static void start(const char *daemon, const char *state, const char *tcti)
-{
-    int pair[2];
-    assert(socketpair(AF_UNIX, SOCK_SEQPACKET, 0, pair) == 0);
-    daemon_pid = fork();
-    assert(daemon_pid >= 0);
-    if (daemon_pid == 0) {
-        (void)close(pair[0]);
-        assert(dup2(pair[1], 3) == 3);
-        execl(daemon, daemon, "--fd", "3", "--state-dir", state, "--tcti", tcti, (char *)NULL);
-        _exit(127);
-    }
-    (void)close(pair[1]);
-    channel = pair[0];
-    const fido_dev_io_t io = {io_open, io_close, io_read, io_write};
-    dev = fido_dev_new();
-    assert(dev != NULL);
-    CHECK(fido_dev_set_io_functions(dev, &io), FIDO_OK);
-    CHECK(fido_dev_open(dev, "fpta-test"), FIDO_OK);
-}
-
-static void stop(void)
-{
-    CHECK(fido_dev_close(dev), FIDO_OK);
-    fido_dev_free(&dev);
-    (void)close(channel);
-    assert(waitpid(daemon_pid, NULL, 0) == daemon_pid);
-}
 
 static double elapsed_ms(const struct timespec *from)
 {
@@ -162,14 +92,17 @@ static void on_alarm(int number)
 
 int main(int argc, char **argv)
 {
-    assert(argc == 4);
+    assert(argc == 5);
     fido_init(0);
-    start(argv[1], argv[2], argv[3]);
+    start(argv[1], argv[2], argv[3], argv[4]);
 
     assert(fido_dev_is_fido2(dev));
     fido_cbor_info_t *info = fido_cbor_info_new();
     CHECK(fido_dev_get_cbor_info(dev, info), FIDO_OK);
-    assert(strcmp(fido_cbor_info_versions_ptr(info)[0], "FIDO_2_0") == 0);
+    assert(fido_cbor_info_versions_len(info) == 3 &&
+           strcmp(fido_cbor_info_versions_ptr(info)[0], "U2F_V2") == 0 &&
+           strcmp(fido_cbor_info_versions_ptr(info)[1], "FIDO_2_0") == 0 &&
+           strcmp(fido_cbor_info_versions_ptr(info)[2], "FIDO_2_1") == 0);
     fido_cbor_info_free(&info);
     assert(fido_dev_has_uv(dev) && !fido_dev_has_pin(dev));
 
@@ -248,7 +181,7 @@ int main(int argc, char **argv)
     const uint32_t before_restart = sign_with("example.com", plain);
 
     stop();
-    start(argv[1], argv[2], argv[3]);
+    start(argv[1], argv[2], argv[3], argv[4]);
     assert(sign_with("example.com", plain) > before_restart);
     sign_with("passkeys.example", carol);
     for (int i = 0; i < 25; i++) {

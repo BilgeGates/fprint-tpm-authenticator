@@ -110,25 +110,24 @@ bool fpta_tpm_probe(fpta_tpm *tpm)
     return connect_tpm(tpm);
 }
 
+static const TPM2B_PUBLIC KEY_TEMPLATE = {
+    .publicArea = {
+        .type = TPM2_ALG_ECC,
+        .nameAlg = TPM2_ALG_SHA256,
+        .objectAttributes = TPMA_OBJECT_FIXEDTPM | TPMA_OBJECT_FIXEDPARENT |
+                            TPMA_OBJECT_SENSITIVEDATAORIGIN | TPMA_OBJECT_USERWITHAUTH |
+                            TPMA_OBJECT_NODA | TPMA_OBJECT_SIGN_ENCRYPT,
+        .parameters.eccDetail = {
+            .symmetric.algorithm = TPM2_ALG_NULL,
+            .scheme = {.scheme = TPM2_ALG_ECDSA, .details.ecdsa.hashAlg = TPM2_ALG_SHA256},
+            .curveID = TPM2_ECC_NIST_P256,
+            .kdf.scheme = TPM2_ALG_NULL,
+        },
+    },
+};
+
 static bool create_once(fpta_tpm *tpm, fpta_tpm_key *key)
 {
-    const TPM2B_PUBLIC template = {
-        .publicArea = {
-            .type = TPM2_ALG_ECC,
-            .nameAlg = TPM2_ALG_SHA256,
-            .objectAttributes = TPMA_OBJECT_FIXEDTPM | TPMA_OBJECT_FIXEDPARENT |
-                                TPMA_OBJECT_SENSITIVEDATAORIGIN |
-                                TPMA_OBJECT_USERWITHAUTH | TPMA_OBJECT_NODA |
-                                TPMA_OBJECT_SIGN_ENCRYPT,
-            .parameters.eccDetail = {
-                .symmetric.algorithm = TPM2_ALG_NULL,
-                .scheme = {.scheme = TPM2_ALG_ECDSA,
-                           .details.ecdsa.hashAlg = TPM2_ALG_SHA256},
-                .curveID = TPM2_ECC_NIST_P256,
-                .kdf.scheme = TPM2_ALG_NULL,
-            },
-        },
-    };
     const TPM2B_SENSITIVE_CREATE sensitive = {0};
     const TPM2B_DATA outside = {0};
     const TPML_PCR_SELECTION pcrs = {0};
@@ -137,7 +136,7 @@ static bool create_once(fpta_tpm *tpm, fpta_tpm_key *key)
     size_t off = 0;
 
     bool ok = check(Esys_Create(tpm->esys, tpm->primary, ESYS_TR_PASSWORD, ESYS_TR_NONE,
-                                ESYS_TR_NONE, &sensitive, &template, &outside, &pcrs,
+                                ESYS_TR_NONE, &sensitive, &KEY_TEMPLATE, &outside, &pcrs,
                                 &priv, &pub, NULL, NULL, NULL),
                     "Create") &&
               check(Tss2_MU_TPM2B_PUBLIC_Marshal(pub, key->blob, sizeof key->blob, &off),
@@ -223,4 +222,63 @@ bool fpta_tpm_sign(fpta_tpm *tpm, const uint8_t *blob, size_t blob_len,
         disconnect(tpm);
     }
     return false;
+}
+
+bool fpta_tpm_public(const uint8_t *blob, size_t blob_len, uint8_t x[32], uint8_t y[32])
+{
+    TPM2B_PUBLIC pub = {0};
+    size_t off = 0;
+    if (Tss2_MU_TPM2B_PUBLIC_Unmarshal(blob, blob_len, &off, &pub) != TSS2_RC_SUCCESS ||
+        pub.publicArea.type != TPM2_ALG_ECC || pub.publicArea.unique.ecc.x.size != 32 ||
+        pub.publicArea.unique.ecc.y.size != 32) {
+        return false;
+    }
+    memcpy(x, pub.publicArea.unique.ecc.x.buffer, 32);
+    memcpy(y, pub.publicArea.unique.ecc.y.buffer, 32);
+    return true;
+}
+
+static size_t public_for(const uint8_t x[32], const uint8_t y[32], uint8_t *out, size_t cap)
+{
+    TPM2B_PUBLIC pub = KEY_TEMPLATE;
+    size_t off = 0;
+    pub.publicArea.unique.ecc.x.size = 32;
+    pub.publicArea.unique.ecc.y.size = 32;
+    memcpy(pub.publicArea.unique.ecc.x.buffer, x, 32);
+    memcpy(pub.publicArea.unique.ecc.y.buffer, y, 32);
+    return Tss2_MU_TPM2B_PUBLIC_Marshal(&pub, out, cap, &off) == TSS2_RC_SUCCESS ? off : 0;
+}
+
+size_t fpta_tpm_pack(const uint8_t *blob, size_t blob_len, uint8_t *out, size_t cap)
+{
+    uint8_t x[32], y[32], rebuilt[FPTA_TPM_BLOB_MAX];
+    TPM2B_PUBLIC pub = {0};
+    size_t pub_len = 0;
+    if (!fpta_tpm_public(blob, blob_len, x, y) ||
+        Tss2_MU_TPM2B_PUBLIC_Unmarshal(blob, blob_len, &pub_len, &pub) != TSS2_RC_SUCCESS ||
+        public_for(x, y, rebuilt, sizeof rebuilt) != pub_len ||
+        memcmp(rebuilt, blob, pub_len) != 0 || cap < 64 + blob_len - pub_len) {
+        return 0;
+    }
+    memcpy(out, x, 32);
+    memcpy(out + 32, y, 32);
+    memcpy(out + 64, blob + pub_len, blob_len - pub_len);
+    return 64 + blob_len - pub_len;
+}
+
+size_t fpta_tpm_unpack(const uint8_t *packed, size_t len, uint8_t out[FPTA_TPM_BLOB_MAX])
+{
+    TPM2B_PRIVATE priv = {0};
+    size_t off = 0;
+    if (len <= 64 ||
+        Tss2_MU_TPM2B_PRIVATE_Unmarshal(packed + 64, len - 64, &off, &priv) != TSS2_RC_SUCCESS ||
+        off != len - 64) {
+        return 0;
+    }
+    const size_t pub_len = public_for(packed, packed + 32, out, FPTA_TPM_BLOB_MAX);
+    if (pub_len == 0 || pub_len + off > FPTA_TPM_BLOB_MAX) {
+        return 0;
+    }
+    memcpy(out + pub_len, packed + 64, off);
+    return pub_len + off;
 }

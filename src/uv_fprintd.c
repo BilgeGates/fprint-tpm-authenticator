@@ -8,6 +8,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <systemd/sd-bus.h>
+#include <systemd/sd-login.h>
 #include <time.h>
 
 #define SERVICE "net.reactivated.Fprint"
@@ -17,27 +18,9 @@
 #define TOTAL_TIMEOUT_MS 30000U
 #define MAX_MISMATCHES 3
 #define POLL_SLICE_MS 50
-#define PROMPT_START_MS 4000U
-
-#define PROMPT_SERVICE "net.fpta.Prompt"
-#define PROMPT_PATH "/net/fpta/Prompt"
-#define PROMPT_IFACE "net.fpta.Prompt1"
-
-enum { PROMPT_WAITING, PROMPT_NO_MATCH, PROMPT_RETRY, PROMPT_MATCHED, PROMPT_FAILED };
 
 typedef struct {
     sd_bus *bus;
-    uint32_t id;
-    char owner[256];
-    sd_bus_slot *cancel_slot;
-    bool cancelled;
-    uint32_t note;
-    char text[384];
-} ui;
-
-typedef struct {
-    sd_bus *bus;
-    ui *ui;
     const fpta_waiter *waiter;
     uint64_t deadline;
     sd_bus_message *reply;
@@ -52,6 +35,13 @@ static uint64_t now_ms(void)
     struct timespec ts;
     (void)clock_gettime(CLOCK_MONOTONIC, &ts);
     return (uint64_t)ts.tv_sec * 1000U + (uint64_t)ts.tv_nsec / 1000000U;
+}
+
+static void ui_state(const fpta_waiter *w, int state, int attempts_left)
+{
+    if (w->ui_state != NULL) {
+        w->ui_state(w->ctx, state, attempts_left);
+    }
 }
 
 static int on_reply(sd_bus_message *m, void *ctx, sd_bus_error *error)
@@ -77,58 +67,44 @@ static int on_status(sd_bus_message *m, void *ctx, sd_bus_error *error)
     return 1;
 }
 
-static fpta_uv_result pump(session *s, uint64_t deadline)
+static fpta_uv_result pump(session *s)
 {
-    if (s->waiter->tick(s->waiter->ctx)) {
+    const fpta_waiter *w = s->waiter;
+    if (w->tick(w->ctx)) {
         return FPTA_UV_CANCELLED;
     }
-    if (s->ui->cancelled) {
+    if (w->refused != NULL && w->refused(w->ctx)) {
         return FPTA_UV_DENIED;
     }
-    if (now_ms() >= deadline) {
+    if (now_ms() >= s->deadline) {
         return FPTA_UV_TIMEOUT;
     }
     const int processed = sd_bus_process(s->bus, NULL);
     if (processed < 0) {
         return FPTA_UV_UNAVAILABLE;
     }
-    int user_processed = 0;
-    if (s->ui->bus != NULL && (user_processed = sd_bus_process(s->ui->bus, NULL)) < 0) {
-        s->ui->bus = sd_bus_flush_close_unref(s->ui->bus);
-        s->ui->id = 0;
-    }
-    if (processed > 0 || user_processed > 0) {
+    if (processed > 0) {
         return FPTA_UV_OK;
     }
-    struct pollfd fds[3] = {
+    struct pollfd fds[2] = {
         {.fd = sd_bus_get_fd(s->bus), .events = (short)sd_bus_get_events(s->bus)},
-        {.fd = s->waiter->fd, .events = POLLIN},
-        {.fd = -1},
+        {.fd = w->fd, .events = POLLIN},
     };
-    if (s->ui->bus != NULL) {
-        fds[2].fd = sd_bus_get_fd(s->ui->bus);
-        fds[2].events = (short)sd_bus_get_events(s->ui->bus);
-    }
-    if (poll(fds, 3, POLL_SLICE_MS) < 0 && errno != EINTR) {
+    if (poll(fds, 2, POLL_SLICE_MS) < 0 && errno != EINTR) {
         return FPTA_UV_UNAVAILABLE;
-    }
-    return FPTA_UV_OK;
-}
-
-static fpta_uv_result wait_until(session *s, const bool *flag, uint64_t deadline)
-{
-    while (!*flag) {
-        const fpta_uv_result result = pump(s, deadline);
-        if (result != FPTA_UV_OK) {
-            return result;
-        }
     }
     return FPTA_UV_OK;
 }
 
 static fpta_uv_result wait_for(session *s, const bool *flag)
 {
-    return wait_until(s, flag, s->deadline);
+    while (!*flag) {
+        const fpta_uv_result result = pump(s);
+        if (result != FPTA_UV_OK) {
+            return result;
+        }
+    }
+    return FPTA_UV_OK;
 }
 
 static fpta_uv_result call(session *s, const char *dest, const char *path, const char *iface,
@@ -162,151 +138,36 @@ static fpta_uv_result call(session *s, const char *dest, const char *path, const
     return result;
 }
 
-static uint32_t notify(sd_bus *user, uint32_t replaces, const char *body)
+static fpta_uv_result read_string(sd_bus_message *reply, const char *type, char *out, size_t cap)
 {
-    if (user == NULL) {
-        return 0;
-    }
-    sd_bus_message *reply = NULL;
-    uint32_t id = 0;
-    if (sd_bus_call_method(user, "org.freedesktop.Notifications",
-                           "/org/freedesktop/Notifications", "org.freedesktop.Notifications",
-                           "Notify", NULL, &reply, "susssasa{sv}i", "fpta", replaces,
-                           "auth-fingerprint-symbolic", "Fingerprint required: touch the sensor",
-                           body, 0, 1, "urgency", "y", 2, (int)TOTAL_TIMEOUT_MS) >= 0) {
-        (void)sd_bus_message_read(reply, "u", &id);
-    }
+    const char *value = NULL;
+    const bool ok = sd_bus_message_read(reply, type, &value) >= 0 && value != NULL &&
+                    (size_t)snprintf(out, cap, "%s", value) < cap;
     sd_bus_message_unref(reply);
-    return id;
-}
-
-static void notify_close(sd_bus *user, uint32_t id)
-{
-    if (user != NULL && id != 0) {
-        (void)sd_bus_call_method(user, "org.freedesktop.Notifications",
-                                 "/org/freedesktop/Notifications",
-                                 "org.freedesktop.Notifications", "CloseNotification", NULL,
-                                 NULL, "u", id);
-    }
-}
-
-static int on_prompt_cancelled(sd_bus_message *m, void *ctx, sd_bus_error *error)
-{
-    (void)error;
-    ui *u = ctx;
-    uint32_t id = 0;
-    if (sd_bus_message_read(m, "u", &id) >= 0 && id != 0 && id == u->id) {
-        u->cancelled = true;
-    }
-    return 1;
-}
-
-typedef struct {
-    sd_bus_message *reply;
-    bool replied;
-} pending;
-
-static int on_prompt_reply(sd_bus_message *m, void *ctx, sd_bus_error *error)
-{
-    (void)error;
-    pending *p = ctx;
-    p->reply = sd_bus_message_ref(m);
-    p->replied = true;
-    return 1;
-}
-
-static void ui_open(session *s, const char *rp_id, fpta_operation op)
-{
-    ui *u = s->ui;
-    if (u->bus == NULL) {
-        u->note = notify(u->bus, 0, u->text);
-        return;
-    }
-    pending p = {0};
-    sd_bus_slot *slot = NULL;
-    if (sd_bus_call_method_async(u->bus, &slot, PROMPT_SERVICE, PROMPT_PATH, PROMPT_IFACE,
-                                 "Begin", on_prompt_reply, &p, "su", rp_id, (uint32_t)op) >= 0 &&
-        wait_until(s, &p.replied, now_ms() + PROMPT_START_MS) == FPTA_UV_OK &&
-        sd_bus_message_get_error(p.reply) == NULL &&
-        sd_bus_message_read(p.reply, "u", &u->id) >= 0 && u->id != 0) {
-        /* Accept Cancelled only from the instance that answered Begin. */
-        const char *sender = sd_bus_message_get_sender(p.reply);
-        (void)snprintf(u->owner, sizeof u->owner, "%s", sender != NULL ? sender : "");
-        if (u->owner[0] == '\0' ||
-            sd_bus_match_signal(u->bus, &u->cancel_slot, u->owner, PROMPT_PATH, PROMPT_IFACE,
-                                "Cancelled", on_prompt_cancelled, u) < 0) {
-            u->id = 0;
-        }
-    } else {
-        u->id = 0;
-    }
-    sd_bus_slot_unref(slot);
-    sd_bus_message_unref(p.reply);
-    if (u->id == 0) {
-        fprintf(stderr, "fpta: prompt window unavailable, using a notification\n");
-        u->note = notify(u->bus, 0, u->text);
-    }
-}
-
-static void ui_state(ui *u, int state, int attempts_left)
-{
-    if (u->id != 0) {
-        (void)sd_bus_call_method_async(u->bus, NULL, u->owner, PROMPT_PATH, PROMPT_IFACE,
-                                       "SetState", NULL, NULL, "uui", u->id, (uint32_t)state,
-                                       (int32_t)attempts_left);
-        (void)sd_bus_flush(u->bus);
-    } else if (state == PROMPT_NO_MATCH) {
-        char body[448];
-        (void)snprintf(body, sizeof body, "Not recognised, %d attempt(s) left. %s",
-                       attempts_left, u->text);
-        u->note = notify(u->bus, u->note, body);
-    }
-}
-
-static void ui_close(ui *u)
-{
-    if (u->id != 0) {
-        (void)sd_bus_call_method(u->bus, u->owner, PROMPT_PATH, PROMPT_IFACE, "End", NULL,
-                                 NULL, "u", u->id);
-    } else {
-        notify_close(u->bus, u->note);
-    }
-    u->cancel_slot = sd_bus_slot_unref(u->cancel_slot);
+    return ok ? FPTA_UV_OK : FPTA_UV_UNAVAILABLE;
 }
 
 static fpta_uv_result run_verification(session *s)
 {
+    const fpta_waiter *w = s->waiter;
     sd_bus_message *reply = NULL;
     sd_bus_slot *match = NULL;
     char failure[96], owner[256], device[256];
-    const char *value = NULL;
 
     fpta_uv_result result = call(s, SERVICE, MANAGER_PATH, MANAGER_IFACE, "GetDefaultDevice",
                                  NULL, &reply, failure);
-    if (result != FPTA_UV_OK) {
-        return result;
-    }
-    if (sd_bus_message_read(reply, "o", &value) < 0) {
-        sd_bus_message_unref(reply);
+    if (result != FPTA_UV_OK || read_string(reply, "o", device, sizeof device) != FPTA_UV_OK) {
         return FPTA_UV_UNAVAILABLE;
     }
-    (void)snprintf(device, sizeof device, "%s", value);
-    reply = sd_bus_message_unref(reply);
-
     result = call(s, "org.freedesktop.DBus", "/org/freedesktop/DBus", "org.freedesktop.DBus",
                   "GetNameOwner", SERVICE, &reply, failure);
-    if (result != FPTA_UV_OK) {
-        return result;
-    }
-    if (sd_bus_message_read(reply, "s", &value) < 0) {
-        sd_bus_message_unref(reply);
+    if (result != FPTA_UV_OK || read_string(reply, "s", owner, sizeof owner) != FPTA_UV_OK) {
         return FPTA_UV_UNAVAILABLE;
     }
-    (void)snprintf(owner, sizeof owner, "%s", value);
-    sd_bus_message_unref(reply);
 
+    const char *username = w->username != NULL ? w->username : "";
     for (;;) {
-        result = call(s, owner, device, DEVICE_IFACE, "Claim", "", NULL, failure);
+        result = call(s, owner, device, DEVICE_IFACE, "Claim", username, NULL, failure);
         if (result == FPTA_UV_OK) {
             break;
         }
@@ -315,7 +176,7 @@ static fpta_uv_result run_verification(session *s)
         }
         const uint64_t retry_at = now_ms() + 250;
         while (now_ms() < retry_at) {
-            result = pump(s, s->deadline);
+            result = pump(s);
             if (result != FPTA_UV_OK) {
                 return result;
             }
@@ -343,28 +204,28 @@ static fpta_uv_result run_verification(session *s)
         s->have_status = false;
         fprintf(stderr, "fpta: fingerprint reader: %s\n", s->status);
         if (strcmp(s->status, "verify-match") == 0 && s->done) {
-            ui_state(s->ui, PROMPT_MATCHED, 0);
+            ui_state(w, FPTA_UI_MATCHED, 0);
             break;
         }
         if (strcmp(s->status, "verify-no-match") == 0) {
             if (++mismatches >= MAX_MISMATCHES) {
-                ui_state(s->ui, PROMPT_FAILED, 0);
+                ui_state(w, FPTA_UI_FAILED, 0);
                 result = FPTA_UV_DENIED;
                 break;
             }
             (void)sd_bus_call_method(s->bus, owner, device, DEVICE_IFACE, "VerifyStop", NULL,
                                      NULL, "");
             started = false;
-            ui_state(s->ui, PROMPT_NO_MATCH, MAX_MISMATCHES - mismatches);
+            ui_state(w, FPTA_UI_NO_MATCH, MAX_MISMATCHES - mismatches);
         } else if (s->done || (strcmp(s->status, "verify-retry-scan") != 0 &&
                                strcmp(s->status, "verify-swipe-too-short") != 0 &&
                                strcmp(s->status, "verify-finger-not-centered") != 0 &&
                                strcmp(s->status, "verify-remove-and-retry") != 0)) {
             fprintf(stderr, "fpta: verification ended with %s\n", s->status);
-            ui_state(s->ui, PROMPT_FAILED, 0);
+            ui_state(w, FPTA_UI_FAILED, 0);
             result = FPTA_UV_UNAVAILABLE;
         } else {
-            ui_state(s->ui, PROMPT_RETRY, 0);
+            ui_state(w, FPTA_UI_RETRY, 0);
         }
     }
 
@@ -377,42 +238,41 @@ static fpta_uv_result run_verification(session *s)
     return result;
 }
 
+static bool on_seat(uid_t uid)
+{
+    char **seats = NULL;
+    const int count = sd_uid_get_seats(uid, 1, &seats);
+    for (char **p = seats; p != NULL && *p != NULL; p++) {
+        free(*p);
+    }
+    free(seats);
+    return count > 0;
+}
+
 fpta_uv_result fpta_uv_verify(const char *rp_id, fpta_operation op, const fpta_waiter *waiter)
 {
-    ui u = {0};
-    session s = {.ui = &u, .waiter = waiter, .deadline = now_ms() + TOTAL_TIMEOUT_MS};
+    if (waiter->uid != 0 && !on_seat(waiter->uid)) {
+        fprintf(stderr, "fpta: uid %u is not on an active seat\n", (unsigned)waiter->uid);
+        return FPTA_UV_DENIED;
+    }
+    session s = {.waiter = waiter, .deadline = now_ms() + TOTAL_TIMEOUT_MS};
     /* A fresh connection per request: closing it releases a stale claim. */
     if (sd_bus_open_system(&s.bus) < 0) {
         return FPTA_UV_UNAVAILABLE;
     }
-    if (sd_bus_open_user(&u.bus) >= 0) {
-        (void)sd_bus_set_method_call_timeout(u.bus, 1000000);
-    } else {
-        u.bus = NULL;
-    }
     (void)sd_bus_set_method_call_timeout(s.bus, 5000000);
 
-    char safe[254];
-    (void)snprintf(safe, sizeof safe, "%s", rp_id);
-    for (char *p = safe; *p != '\0'; p++) {
-        if (*p == '<' || *p == '>' || *p == '&') {
-            *p = '?';
-        }
+    fpta_uv_result result = FPTA_UV_DENIED;
+    if (waiter->ui_open == NULL || waiter->ui_open(waiter->ctx, rp_id, op)) {
+        result = run_verification(&s);
     }
-    (void)snprintf(u.text, sizeof u.text, "%s: %s",
-                   op == FPTA_OP_REGISTER ? "Create a passkey for"
-                   : op == FPTA_OP_SIGN_IN ? "Sign in to"
-                                           : "Select this security key for",
-                   safe);
-
-    ui_open(&s, rp_id, op);
-    fpta_uv_result result = u.cancelled ? FPTA_UV_DENIED : run_verification(&s);
-    if (result == FPTA_UV_DENIED && u.cancelled) {
+    if (result == FPTA_UV_DENIED && waiter->refused != NULL && waiter->refused(waiter->ctx)) {
         fprintf(stderr, "fpta: cancelled in the prompt window\n");
     }
-    ui_close(&u);
+    if (waiter->ui_close != NULL) {
+        waiter->ui_close(waiter->ctx);
+    }
     sd_bus_message_unref(s.reply);
-    sd_bus_flush_close_unref(u.bus);
     sd_bus_close_unref(s.bus);
     return result;
 }

@@ -1,0 +1,9 @@
+// fpta-signer verifies the fingerprint of the user who connected to it, named in
+// Claim(); it holds no other rights in fprintd.
+polkit.addRule(function(action, subject) {
+    if (subject.user == "fpta" &&
+        (action.id == "net.reactivated.fprint.device.verify" ||
+         action.id == "net.reactivated.fprint.device.setusername")) {
+        return polkit.Result.YES;
+    }
+});

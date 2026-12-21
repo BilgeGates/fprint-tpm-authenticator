@@ -24,5 +24,10 @@ bool fpta_tpm_probe(fpta_tpm *tpm);
 bool fpta_tpm_create(fpta_tpm *tpm, fpta_tpm_key *key);
 bool fpta_tpm_sign(fpta_tpm *tpm, const uint8_t *blob, size_t blob_len,
                    const uint8_t digest[32], uint8_t r[32], uint8_t s[32]);
+/* Reads the public key from a key blob; needs no TPM. */
+bool fpta_tpm_public(const uint8_t *blob, size_t blob_len, uint8_t x[32], uint8_t y[32]);
+/* x || y || TPM2B_PRIVATE; fails unless the public area is our key template. */
+size_t fpta_tpm_pack(const uint8_t *blob, size_t blob_len, uint8_t *out, size_t cap);
+size_t fpta_tpm_unpack(const uint8_t *packed, size_t len, uint8_t out[FPTA_TPM_BLOB_MAX]);
 
 #endif

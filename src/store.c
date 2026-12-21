@@ -356,7 +356,7 @@ typedef struct {
 static void find_visit(const fpta_rk *rk, void *opaque)
 {
     find_ctx *ctx = opaque;
-    if (strcmp(rk->rp_id, ctx->rp_id) == 0 && ctx->count < ctx->cap) {
+    if ((ctx->rp_id == NULL || strcmp(rk->rp_id, ctx->rp_id) == 0) && ctx->count < ctx->cap) {
         ctx->out[ctx->count++] = *rk;
     }
 }
@@ -373,4 +373,30 @@ size_t fpta_store_find_rk(fpta_store *store, const char *rp_id, fpta_rk *out, si
     (void)rk_scan(store, find_visit, &ctx);
     qsort(out, ctx.count, sizeof *out, newest_first);
     return ctx.count;
+}
+
+bool fpta_store_delete_rk(fpta_store *store, const fpta_rk *rk)
+{
+    char name[65];
+    return rk_file_name(rk->rp_id, rk->user_id, rk->user_id_len, name) &&
+           unlinkat(store->rk_dir, name, 0) == 0 && fsync(store->rk_dir) == 0;
+}
+
+static const uint8_t EMPTY_LARGE_BLOB[17] = {0x80, 0x76, 0xbe, 0x8b, 0x52, 0x8d, 0x00, 0x75, 0xf7,
+                                             0xaa, 0xe9, 0x8d, 0x6f, 0xa5, 0x7a, 0x6d, 0x3c};
+
+size_t fpta_store_read_large_blob(fpta_store *store, uint8_t out[FPTA_LARGE_BLOB_MAX])
+{
+    const ssize_t n = read_file(store->dir, "largeblobs", out, FPTA_LARGE_BLOB_MAX);
+    if (n >= (ssize_t)sizeof EMPTY_LARGE_BLOB) {
+        return (size_t)n;
+    }
+    memcpy(out, EMPTY_LARGE_BLOB, sizeof EMPTY_LARGE_BLOB);
+    return sizeof EMPTY_LARGE_BLOB;
+}
+
+bool fpta_store_write_large_blob(fpta_store *store, const uint8_t *data, size_t len)
+{
+    return len >= sizeof EMPTY_LARGE_BLOB && len <= FPTA_LARGE_BLOB_MAX &&
+           write_atomic(store->dir, "largeblobs", data, len);
 }

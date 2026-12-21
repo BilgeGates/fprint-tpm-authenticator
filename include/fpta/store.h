@@ -12,6 +12,7 @@
 #define FPTA_USER_ID_MAX 64U
 #define FPTA_NAME_MAX 64U
 #define FPTA_RK_MAX 100U
+#define FPTA_LARGE_BLOB_MAX 4096U
 
 typedef struct fpta_store fpta_store;
 
@@ -34,6 +35,13 @@ const uint8_t *fpta_store_secret(const fpta_store *store);
 /* The new value is durable on disk before it is returned. */
 bool fpta_store_next_counter(fpta_store *store, uint32_t *value);
 fpta_save_result fpta_store_save_rk(fpta_store *store, const fpta_rk *rk);
+/* Newest first. A NULL rp_id returns the records of every relying party. */
 size_t fpta_store_find_rk(fpta_store *store, const char *rp_id, fpta_rk *out, size_t cap);
+/* The deletion is durable on disk before it returns. */
+bool fpta_store_delete_rk(fpta_store *store, const fpta_rk *rk);
+/* The serialized large-blob array; the initial empty array when none was written. */
+size_t fpta_store_read_large_blob(fpta_store *store, uint8_t out[FPTA_LARGE_BLOB_MAX]);
+/* The new array is durable on disk before it returns. */
+bool fpta_store_write_large_blob(fpta_store *store, const uint8_t *data, size_t len);
 
 #endif

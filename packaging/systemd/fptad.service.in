@@ -9,7 +9,6 @@ Restart=on-failure
 RestartSec=5
 ProtectSystem=strict
 ProtectHome=read-only
-ReadWritePaths=-%h/.local/share
 PrivateTmp=yes
 PrivateNetwork=yes
 NoNewPrivileges=yes

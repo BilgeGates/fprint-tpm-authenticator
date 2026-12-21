@@ -6,7 +6,7 @@ set -uo pipefail
 log="$HOME/fpta-security-check.log"
 
 main() {
-    local results=() failed=0 dev="" node pid state
+    local results=() failed=0 dev="" node pid state acl
     report() {
         if (( $1 == 0 )); then results+=("✅ $2"); else results+=("❌ $2"); failed=1; fi
     }
@@ -14,25 +14,46 @@ main() {
     [[ $(stat -c '%U %a' /dev/uhid) == "root 600" ]]
     report $? "/dev/uhid is root-only (no user can create input devices)"
 
-    for node in /sys/class/hidraw/hidraw*; do
-        grep -q '^HID_NAME=fpta ' "$node/device/uevent" 2>/dev/null && dev="/dev/${node##*/}"
+    # A restarted fptad needs a moment, or RestartSec, to get its device back.
+    for _ in {1..20}; do
+        for node in /sys/class/hidraw/hidraw*; do
+            grep -q '^HID_NAME=fpta ' "$node/device/uevent" 2>/dev/null && dev="/dev/${node##*/}"
+        done
+        [[ -n $dev && -r $dev ]] && break
+        sleep 0.5
     done
     if [[ -z $dev ]]; then
         report 1 "virtual security key not found: start fptad first"
     else
         (( (8#$(stat -c '%a' "$dev") & 7) == 0 ))
         report $? "$dev is not accessible to other users"
-        ! getfacl -p "$dev" 2>/dev/null | grep -E '^user:[^:]+:' | grep -v "^user:$USER:" | grep -q .
+        acl=$(getfacl -p "$dev" 2>/dev/null | grep -E '^user:[^:]+:')
+        [[ -z $acl ]] || ! grep -qv "^user:$USER:" <<<"$acl"
         report $? "$dev ACL grants only you"
         grep -q '^HID_ID=0006:00000000:00000000$' "/sys/class/hidraw/${dev##*/}/device/uevent"
         report $? "device is on the virtual bus and claims no USB ID"
+        # fptad connects to the signer on the first request.
+        fido2-token -I "$dev" >/dev/null
+        report $? "authenticator answers getInfo"
     fi
 
-    state=${XDG_DATA_HOME:-$HOME/.local/share}/fpta
-    [[ $(stat -c '%U %a' "$state" 2>/dev/null) == "$USER 700" ]]
-    report $? "state directory is private (0700)"
-    ! find "$state" -type f -perm /077 2>/dev/null | grep -q .
-    report $? "no state file is readable by others"
+    echo "sudo is used to inspect the signer's files and process."
+    sudo -v || return 1
+    ! grep -qx tss <<<"$(id -nG | tr ' ' '\n')"
+    report $? "your session is not in the tss group"
+    ! (: <>/dev/tpmrm0) 2>/dev/null
+    report $? "your programs cannot open the TPM"
+    ! ls /var/lib/fpta >/dev/null 2>&1
+    report $? "your programs cannot read the signer state"
+    state=/var/lib/fpta
+    [[ $(sudo stat -c '%U %a' "$state" "$state/$(id -u)" 2>/dev/null | sort -u) == "fpta 700" ]]
+    report $? "signer state is owned by fpta, mode 0700"
+    [[ -z $(sudo find "$state" -perm /077 2>/dev/null) ]]
+    report $? "no signer file is readable by others"
+    [[ ! -e ${XDG_DATA_HOME:-$HOME/.local/share}/fpta/secret ]]
+    report $? "no old secret left in your home directory"
+    ! grep -qE 'tss2|libcrypto|libcbor' <<<"$(ldd /usr/bin/fptad)"
+    report $? "fptad links no TPM, crypto or CBOR library"
 
     local running
     running=$(systemctl show -p ExecMainStartTimestampMonotonic --value fpta-broker.service)
@@ -50,7 +71,21 @@ main() {
         report 1 "fptad is not running"
     fi
 
+    pid=$(pgrep -u fpta -x fpta-signer | head -n 1)
+    if [[ -n $pid ]]; then
+        [[ $(sudo stat -c %U "/proc/$pid/environ" 2>/dev/null) == root ]]
+        report $? "fpta-signer is non-dumpable"
+        [[ $(sudo awk '/^Max core file size/ {print $5}' "/proc/$pid/limits") == 0 ]]
+        report $? "fpta-signer never writes core dumps"
+    else
+        report 1 "no fpta-signer process (use the key once, then rerun)"
+    fi
+
     local score
+    score=$(systemd-analyze security fpta-signer@check.service 2>/dev/null |
+        sed -n 's/.*exposure level for fpta-signer@check.service: \([0-9.]*\).*/\1/p')
+    [[ -n $score ]] && awk -v s="$score" 'BEGIN { exit !(s < 1.5) }'
+    report $? "signer sandbox exposure below 1.5 (got ${score:-unknown})"
     score=$(systemd-analyze security --user fptad.service 2>/dev/null | sed -n 's/.*exposure level for fptad.service: \([0-9.]*\).*/\1/p')
     [[ -n $score ]] && awk -v s="$score" 'BEGIN { exit !(s < 2.0) }'
     report $? "fptad sandbox exposure below 2.0 (got ${score:-unknown})"
@@ -72,6 +107,20 @@ except socket.timeout:
     sys.exit(1)
 PY
     report $? "a second program cannot take over the broker while fptad is connected"
+
+    python3 -I - <<'PY'
+import socket, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+s.settimeout(3)
+s.connect("/run/fpta-signer.sock")
+try:
+    sys.exit(0 if s.recv(64) == b"" else 1)
+except ConnectionResetError:
+    sys.exit(0)
+except socket.timeout:
+    sys.exit(1)
+PY
+    report $? "a second program is refused by the signer while fptad is connected"
 
     if [[ -n $dev ]]; then
         echo "--- sending 20000 hostile HID reports to $dev"
@@ -115,7 +164,7 @@ recv_all()
 PY
         report $? "hostile reports sent without breaking the device node"
         sleep 1
-        fido2-token -I "$dev" | grep -q FIDO_2_0
+        grep -q FIDO_2_0 <<<"$(fido2-token -I "$dev")"
         report $? "authenticator still answers normally afterwards"
         systemctl --user is-active --quiet fptad.service
         report $? "fptad survived (no crash or restart)"
@@ -139,6 +188,28 @@ except socket.timeout:
     sys.exit(1)'
         report $? "another user is refused by the broker"
     fi
+
+    # One signer serves a user at a time, so fptad has to let go of it first.
+    systemctl --user stop fptad.service
+    sleep 1
+    python3 -I - <<'PY'
+import socket, struct, sys
+s = socket.socket(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+s.settimeout(5)
+s.connect("/run/fpta-signer.sock")
+for record in (b"X", b"R", b"C\x01", b"Y\x01", b"R\x90" + bytes(4), b"R\x90" + bytes(8000)):
+    s.send(record)
+s.send(b"R\x90" + struct.pack(">I", 1) + b"\x04")
+while True:
+    reply = s.recv(8192)
+    if reply[:1] == b"A":
+        sys.exit(0 if reply[1:2] == b"\x00" and b"FIDO_2_1" in reply else 1)
+PY
+    report $? "the signer ignores malformed records and still answers"
+    systemctl --user start fptad.service
+    sleep 1
+    systemctl --user is-active --quiet fptad.service
+    report $? "fptad runs again after the signer test"
 
     echo
     echo "===== RESULT ====="

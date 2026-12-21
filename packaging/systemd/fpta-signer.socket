@@ -1,0 +1,12 @@
+[Unit]
+Description=fpta signer socket
+
+[Socket]
+ListenSequentialPacket=/run/fpta-signer.sock
+Accept=yes
+MaxConnections=16
+# fpta-signer serves each client in its own process, as that client's user.
+SocketMode=0666
+
+[Install]
+WantedBy=sockets.target

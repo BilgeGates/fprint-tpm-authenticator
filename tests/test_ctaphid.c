@@ -40,10 +40,13 @@ static void continuation(uint32_t cid, uint8_t seq, const uint8_t *data, size_t 
     fpta_ctaphid_input(&hid, r, sizeof r, now);
 }
 
-static size_t cbor(void *ctx, uint32_t cid, const uint8_t *req, size_t len, uint8_t *resp,
-                   size_t cap)
+static uint8_t last_cmd;
+
+static size_t cbor(void *ctx, uint32_t cid, uint8_t cmd, const uint8_t *req, size_t len,
+                   uint8_t *resp, size_t cap)
 {
     (void)ctx;
+    last_cmd = cmd;
     (void)req;
     (void)len;
     (void)cap;
@@ -78,7 +81,8 @@ int main(void)
     expect_error(CTAPHID_ERR_INVALID_LEN);
     for (int i = 0; i < 2; i++) {
         frame(0xffffffffU, CTAPHID_INIT, 8, nonce, 0);
-        assert(sent_count == 1 && memcmp(sent[0] + 7, nonce, 8) == 0 && sent[0][18] == i + 1);
+        assert(sent_count == 1 && memcmp(sent[0] + 7, nonce, 8) == 0 && sent[0][18] == i + 1 &&
+               sent[0][23] == 0x04);
         sent_count = 0;
     }
 
@@ -108,14 +112,21 @@ int main(void)
     expect_error(CTAPHID_ERR_CHANNEL_BUSY);
     fpta_ctaphid_expire(&hid, FPTA_ASSEMBLY_TIMEOUT_MS + 1);
     expect_error(CTAPHID_ERR_MSG_TIMEOUT);
-    frame(1, 0x83, 1, big, 1000);
+    frame(1, 0x84, 1, big, 1000);
     expect_error(CTAPHID_ERR_INVALID_CMD);
+    frame(1, CTAPHID_MSG, 0, NULL, 1000);
+    expect_error(CTAPHID_ERR_INVALID_LEN);
+    frame(1, CTAPHID_MSG, 4, (const uint8_t *)"\x00\x03\x00\x00", 1000);
+    assert(cbor_calls == 1 && last_cmd == CTAPHID_MSG && sent_count == 1 &&
+           sent[0][4] == CTAPHID_MSG);
+    sent_count = 0;
     frame(1, CTAPHID_CBOR, 0, NULL, 1000);
     expect_error(CTAPHID_ERR_INVALID_LEN);
 
     cancel_inside = true;
     frame(1, CTAPHID_CBOR, 1, (const uint8_t *)"\x04", 1000);
-    assert(cbor_calls == 1 && sent_count == 1 && sent[0][4] == CTAPHID_CBOR);
+    assert(cbor_calls == 2 && last_cmd == CTAPHID_CBOR && sent_count == 1 &&
+           sent[0][4] == CTAPHID_CBOR);
 
     puts("CTAPHID transport: all checks passed");
     return 0;

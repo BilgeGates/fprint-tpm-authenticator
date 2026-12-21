@@ -1,45 +1,83 @@
-.TH FPTAD 1 "2026-11-27" "fprint-tpm-authenticator 0.2.0" "User Commands"
+.TH FPTAD 1 "2026-12-19" "fprint-tpm-authenticator" "User Commands"
 .SH NAME
 fptad \- FIDO2 security key backed by a fingerprint reader and TPM 2.0
 .SH SYNOPSIS
 .B fptad
 [\fB\-\-socket\fR \fIpath\fR | \fB\-\-fd\fR \fIn\fR]
-[\fB\-\-state\-dir\fR \fIdir\fR] [\fB\-\-tcti\fR \fIconf\fR]
-.br
-.B fptad \-\-check
-[\fB\-\-tcti\fR \fIconf\fR]
+[\fB\-\-signer\fR \fIpath\fR | \fB\-\-signer\-fd\fR \fIn\fR]
 .br
 .BR "fptad \-\-version" " | " \-\-help
+.PP
+.B /usr/lib/fpta/fpta\-signer
+[\fB\-\-fd\fR \fIn\fR] [\fB\-\-state\-root\fR \fIdir\fR] [\fB\-\-tcti\fR \fIconf\fR]
+.br
+.B /usr/lib/fpta/fpta\-signer \-\-check
+[\fB\-\-tcti\fR \fIconf\fR]
+.br
+.B fpta\-migrate
+[\fIuser\fR]
 .SH DESCRIPTION
-The per-user daemon of a virtual CTAP2 security key. It is normally started by
+.B fptad
+is the per-user part of a virtual CTAP2 and U2F security key. It is started by
 the systemd user unit
-.B fptad.service
-and connects to
+.BR fptad.service ,
+reassembles CTAPHID messages from
 .BR fpta\-broker ,
-which owns the virtual HID device. Every registration and sign-in is confirmed
-through
-.BR fprintd (1).
-Signing keys are created by and never leave the TPM.
+which owns the virtual HID device, and relays each request to
+.BR fpta\-signer .
+It shows the confirmation window and holds no keys, secrets or TPM access.
+.PP
+.B fpta\-signer
+runs as the system user
+.B fpta
+for one
+.B fptad
+connection, started by
+.BR fpta\-signer.socket .
+It identifies the client by its socket credentials, refuses root, and serves
+only that user's state. It parses the requests, verifies the user's
+fingerprint through
+.BR fprintd (1)
+and signs with keys that are created by and never leave the TPM.
+.PP
+.B fpta\-migrate
+moves the state of releases up to 0.2.0 from
+.I ~/.local/share/fpta
+to the signer. It reads the user's files with the user's rights only and
+refuses to overwrite existing state.
 .SH OPTIONS
-.TP
-.B \-\-check
-Open the TPM, create the primary key, report the result and exit.
 .TP
 .BI \-\-socket " path"
 Broker socket. Default /run/fpta-broker.sock.
 .TP
 .BI \-\-fd " n"
-Use an inherited SOCK_SEQPACKET descriptor.
+Use an inherited SOCK_SEQPACKET descriptor: the broker for
+.BR fptad ,
+the client for
+.BR fpta\-signer .
 .TP
-.BI \-\-state\-dir " dir"
-Default $XDG_DATA_HOME/fpta or ~/.local/share/fpta.
+.BI \-\-signer " path"
+Signer socket. Default /run/fpta-signer.sock.
+.TP
+.BI \-\-signer\-fd " n"
+Use an inherited descriptor connected to a signer.
+.TP
+.BI \-\-state\-root " dir"
+Owned by the signer, mode 0700; each user's state is
+.IR dir / uid .
+Default /var/lib/fpta.
 .TP
 .BI \-\-tcti " conf"
 TPM transport. Default device:/dev/tpmrm0.
+.TP
+.B \-\-check
+Open the TPM, create the primary key, report the result and exit.
 .SH FILES
-The state directory holds a secret that authenticates credential IDs, the
-signature counter and discoverable credentials. Deleting it destroys every
-passkey and security-key registration made with this authenticator.
+.TP
+.I /var/lib/fpta/uid
+A secret that authenticates credential IDs and U2F key handles, the signature
+counter, discoverable credentials and the large-blob array. Deleting it
+destroys every passkey and security-key registration of that user.
 .SH SEE ALSO
 .BR fprintd (1),
 .BR fido2\-token (1)

@@ -12,6 +12,7 @@
 #define FPTA_ASSEMBLY_TIMEOUT_MS 500U
 
 #define CTAPHID_PING 0x81U
+#define CTAPHID_MSG 0x83U
 #define CTAPHID_INIT 0x86U
 #define CTAPHID_CBOR 0x90U
 #define CTAPHID_CANCEL 0x91U
@@ -30,14 +31,15 @@
 
 typedef bool (*fpta_send_fn)(void *ctx, const uint8_t report[FPTA_REPORT_SIZE]);
 
-typedef size_t (*fpta_cbor_fn)(void *ctx, uint32_t cid, const uint8_t *request,
-                               size_t request_len, uint8_t *response, size_t cap);
+/* cmd is CTAPHID_CBOR or CTAPHID_MSG; the response is sent with the same command. */
+typedef size_t (*fpta_request_fn)(void *ctx, uint32_t cid, uint8_t cmd, const uint8_t *request,
+                                  size_t request_len, uint8_t *response, size_t cap);
 
 typedef struct {
     fpta_send_fn send;
     void *send_ctx;
-    fpta_cbor_fn cbor;
-    void *cbor_ctx;
+    fpta_request_fn handle;
+    void *handle_ctx;
 
     uint32_t next_cid;
     bool assembling;
@@ -57,8 +59,8 @@ typedef struct {
 } fpta_ctaphid;
 
 void fpta_ctaphid_init(fpta_ctaphid *hid, fpta_send_fn send, void *send_ctx,
-                       fpta_cbor_fn cbor, void *cbor_ctx);
-/* Re-entrant from the cbor handler, so CANCEL is seen during a request. */
+                       fpta_request_fn handle, void *handle_ctx);
+/* Re-entrant from the request handler, so CANCEL is seen during a request. */
 void fpta_ctaphid_input(fpta_ctaphid *hid, const uint8_t *report, size_t size,
                         uint64_t now_ms);
 void fpta_ctaphid_expire(fpta_ctaphid *hid, uint64_t now_ms);

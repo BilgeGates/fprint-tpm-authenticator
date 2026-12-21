@@ -26,10 +26,10 @@ constexpr int kMatchedLingerMs = 700;
 constexpr int kIdleExitMs = 60000;
 
 enum State : uint { Waiting = 0, NoMatch = 1, Retry = 2, Matched = 3, Failed = 4 };
-enum Operation : uint { Register = 0, SignIn = 1, Select = 2 };
+enum Operation : uint { Register = 0, SignIn = 1, Select = 2, Manage = 3 };
 
 struct Strings {
-    QString title, registerFor, signInTo, selectFor, touch, retry, matched, failed, cancel;
+    QString title, registerFor, signInTo, selectFor, manage, touch, retry, matched, failed, cancel;
     QString attemptsLeft1, attemptsLeftN;
 };
 
@@ -40,6 +40,7 @@ Strings strings()
                 QStringLiteral("Passkey yaradılır:"),
                 QStringLiteral("Daxil olunur:"),
                 QStringLiteral("Təhlükəsizlik açarı seçilir:"),
+                QStringLiteral("Passkey-lər idarə olunur:"),
                 QStringLiteral("Barmaq izi sensoruna toxunun"),
                 QStringLiteral("Barmağınızı qaldırıb yenidən toxunun"),
                 QStringLiteral("Tanındı"),
@@ -52,6 +53,7 @@ Strings strings()
             QStringLiteral("Create a passkey for"),
             QStringLiteral("Sign in to"),
             QStringLiteral("Use this security key for"),
+            QStringLiteral("Manage passkeys:"),
             QStringLiteral("Touch the fingerprint sensor"),
             QStringLiteral("Lift your finger and touch the sensor again"),
             QStringLiteral("Recognized"),
@@ -173,8 +175,11 @@ public:
         const QString shown = site.left(kMaxSiteLength);
         m_heading->setText(operation == Register ? m_text.registerFor
                            : operation == Select ? m_text.selectFor
+                           : operation == Manage ? m_text.manage
                                                  : m_text.signInTo);
-        m_site->setText(shown.isEmpty() ? QStringLiteral("?") : shown);
+        m_site->setText(!shown.isEmpty()       ? shown
+                        : operation == Manage ? QStringLiteral("fpta")
+                                              : QStringLiteral("?"));
         setState(Waiting, 0);
     }
 

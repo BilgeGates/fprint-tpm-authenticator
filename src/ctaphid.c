@@ -8,7 +8,7 @@
 #define BROADCAST_CID 0xffffffffU
 #define INIT_DATA 57U
 #define CONT_DATA 59U
-#define CAPABILITIES (0x04U | 0x08U)
+#define CAPABILITIES 0x04U
 
 static void put32(uint8_t *p, uint32_t v)
 {
@@ -55,13 +55,13 @@ static void send_error(fpta_ctaphid *hid, uint32_t cid, uint8_t code)
 }
 
 void fpta_ctaphid_init(fpta_ctaphid *hid, fpta_send_fn send, void *send_ctx,
-                       fpta_cbor_fn cbor, void *cbor_ctx)
+                       fpta_request_fn handle, void *handle_ctx)
 {
     memset(hid, 0, sizeof *hid);
     hid->send = send;
     hid->send_ctx = send_ctx;
-    hid->cbor = cbor;
-    hid->cbor_ctx = cbor_ctx;
+    hid->handle = handle;
+    hid->handle_ctx = handle_ctx;
     hid->next_cid = 1;
 }
 
@@ -110,7 +110,7 @@ static void dispatch(fpta_ctaphid *hid)
         (void)send_message(hid, cid, CTAPHID_PING, hid->rx, len);
         return;
     }
-    if (cmd != CTAPHID_CBOR) {
+    if (cmd != CTAPHID_CBOR && cmd != CTAPHID_MSG) {
         send_error(hid, cid, CTAPHID_ERR_INVALID_CMD);
         return;
     }
@@ -123,11 +123,11 @@ static void dispatch(fpta_ctaphid *hid)
     hid->busy_cid = cid;
     hid->cancelled = false;
     hid->aborted = false;
-    const size_t out = hid->cbor(hid->cbor_ctx, cid, hid->request, len,
-                                 hid->response, sizeof hid->response);
+    const size_t out = hid->handle(hid->handle_ctx, cid, cmd, hid->request, len,
+                                   hid->response, sizeof hid->response);
     hid->busy = false;
     if (!hid->aborted) {
-        (void)send_message(hid, cid, CTAPHID_CBOR, hid->response, out);
+        (void)send_message(hid, cid, cmd, hid->response, out);
     }
     explicit_bzero(hid->request, len);
 }
