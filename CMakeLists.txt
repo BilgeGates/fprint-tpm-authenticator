@@ -113,6 +113,11 @@ if(BUILD_TESTING)
         set_tests_properties(e2e_libfido2_swtpm PROPERTIES TIMEOUT 120)
         add_executable(test_ctap21 tests/test_ctap21.c tests/e2e_common.c)
         target_link_libraries(test_ctap21 PRIVATE PkgConfig::FIDO2 PkgConfig::CBOR PkgConfig::CRYPTO)
+        if(FIDO2_VERSION VERSION_LESS 1.15)
+            target_compile_definitions(test_ctap21 PRIVATE LIB_CREDMAN=0)
+        else()
+            target_compile_definitions(test_ctap21 PRIVATE LIB_CREDMAN=1)
+        endif()
         add_test(NAME ctap21_libfido2_swtpm
                  COMMAND ${CMAKE_SOURCE_DIR}/tests/run-e2e.sh ${SWTPM}
                          $<TARGET_FILE:test_ctap21> $<TARGET_FILE:fpta-signer-test>

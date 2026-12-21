@@ -84,6 +84,13 @@ static int method(sd_bus_message *msg, void *ctx, sd_bus_error *error)
         note(m, 'C');
     } else if (strcmp(name, "VerifyStart") == 0) {
         note(m, 'S');
+        if (m->statuses[m->next] == 'y') {
+            /* The user cancels while the reader is still starting. */
+            assert(sd_bus_emit_signal(m->bus, "/net/fpta/Prompt", "net.fpta.Prompt1",
+                                      "Cancelled", "u", m->prompt_id) >= 0);
+            assert(sd_bus_flush(m->bus) >= 0);
+            (void)usleep(300000);
+        }
         m->emit = true;
     } else if (strcmp(name, "VerifyStop") == 0) {
         note(m, 'T');
@@ -118,6 +125,7 @@ static void serve(mock *m, int ready_fd)
 {
     sd_bus *bus = NULL;
     assert(sd_bus_open_system(&bus) >= 0);
+    m->bus = bus;
     assert(sd_bus_add_object_vtable(bus, NULL, "/net/reactivated/Fprint/Manager",
                                     SERVICE ".Manager", manager_vtable, m) >= 0);
     assert(sd_bus_add_object_vtable(bus, NULL, DEVICE, DEVICE_IFACE, device_vtable, m) >= 0);
@@ -285,6 +293,7 @@ int main(void)
         scenario("reader error", "e", 0, 0, FPTA_UV_UNAVAILABLE, "CSTR", "B4E");
         if (with_window) {
             scenario("user presses Cancel in the window", "x", 0, 0, FPTA_UV_DENIED, "CSTR", "BE");
+            scenario("Cancel while the reader starts", "y", 0, 0, FPTA_UV_DENIED, "CSTR", "BE");
         }
     }
     puts("fprintd client: all checks passed");

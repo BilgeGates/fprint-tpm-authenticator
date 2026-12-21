@@ -9,6 +9,7 @@ jobs:
     runs-on: ubuntu-latest
     container: archlinux:base-devel
     strategy:
+      fail-fast: false
       matrix:
         sanitizers: ["OFF", "ON"]
     steps:

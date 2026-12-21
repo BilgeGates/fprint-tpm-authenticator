@@ -192,10 +192,11 @@ static fpta_uv_result run_verification(session *s)
         if (!started) {
             s->have_status = false;
             result = call(s, owner, device, DEVICE_IFACE, "VerifyStart", "any", NULL, failure);
+            /* Without an error reply the reader may be running, also after a cancellation. */
+            started = failure[0] == '\0';
             if (result != FPTA_UV_OK) {
                 break;
             }
-            started = true;
         }
         result = wait_for(s, &s->have_status);
         if (result != FPTA_UV_OK) {

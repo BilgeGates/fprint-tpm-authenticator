@@ -1271,37 +1271,8 @@ static size_t lib_hmac(const fido_cred_t *cred, const unsigned char *salt, size_
     return n;
 }
 
-static void test_libfido2(void)
+static void test_lib_credman(void)
 {
-    fido_cbor_info_t *info = fido_cbor_info_new();
-    CHECK(fido_dev_get_cbor_info(dev, info), FIDO_OK);
-    bool v21 = false, hmac = false, protect = false, protocol2 = false;
-    for (size_t i = 0; i < fido_cbor_info_versions_len(info); i++) {
-        v21 |= strcmp(fido_cbor_info_versions_ptr(info)[i], "FIDO_2_1") == 0;
-    }
-    for (size_t i = 0; i < fido_cbor_info_extensions_len(info); i++) {
-        hmac |= strcmp(fido_cbor_info_extensions_ptr(info)[i], "hmac-secret") == 0;
-        protect |= strcmp(fido_cbor_info_extensions_ptr(info)[i], "credProtect") == 0;
-    }
-    for (size_t i = 0; i < fido_cbor_info_protocols_len(info); i++) {
-        protocol2 |= fido_cbor_info_protocols_ptr(info)[i] == 2;
-    }
-    assert(v21 && hmac && protect && protocol2);
-    assert(fido_cbor_info_maxlargeblob(info) == 4096);
-    fido_cbor_info_free(&info);
-    assert(fido_dev_supports_credman(dev) && fido_dev_supports_permissions(dev));
-
-    unsigned char salt[64], a[64], b[64], d[64];
-    memset(salt, 0x42, sizeof salt);
-    fido_cred_t *cred = lib_make("lib.example", "heidi", false, FIDO_EXT_HMAC_SECRET);
-    assert(lib_hmac(cred, salt, 32, FIDO_OPT_TRUE, a) == 32);
-    assert(lib_hmac(cred, salt, 32, FIDO_OPT_TRUE, b) == 32 && memcmp(a, b, 32) == 0);
-    /* Every touch is a fingerprint check, so UV is set and the UV secret is used. */
-    assert(lib_hmac(cred, salt, 32, FIDO_OPT_OMIT, d) == 32 && memcmp(a, d, 32) == 0);
-    salt[0] ^= 1;
-    assert(lib_hmac(cred, salt, 32, FIDO_OPT_TRUE, b) == 32 && memcmp(a, b, 32) != 0);
-    fido_cred_free(&cred);
-
     fido_cred_t *ivan = lib_make("rk.example", "ivan", true, 0);
     fido_cred_t *judy = lib_make("rk.example", "judy", true, 0);
     fido_credman_metadata_t *meta = fido_credman_metadata_new();
@@ -1352,6 +1323,45 @@ static void test_libfido2(void)
     fido_credman_rk_free(&rk);
     fido_cred_free(&ivan);
     fido_cred_free(&judy);
+}
+
+static void test_libfido2(void)
+{
+    fido_cbor_info_t *info = fido_cbor_info_new();
+    CHECK(fido_dev_get_cbor_info(dev, info), FIDO_OK);
+    bool v21 = false, hmac = false, protect = false, protocol2 = false;
+    for (size_t i = 0; i < fido_cbor_info_versions_len(info); i++) {
+        v21 |= strcmp(fido_cbor_info_versions_ptr(info)[i], "FIDO_2_1") == 0;
+    }
+    for (size_t i = 0; i < fido_cbor_info_extensions_len(info); i++) {
+        hmac |= strcmp(fido_cbor_info_extensions_ptr(info)[i], "hmac-secret") == 0;
+        protect |= strcmp(fido_cbor_info_extensions_ptr(info)[i], "credProtect") == 0;
+    }
+    for (size_t i = 0; i < fido_cbor_info_protocols_len(info); i++) {
+        protocol2 |= fido_cbor_info_protocols_ptr(info)[i] == 2;
+    }
+    assert(v21 && hmac && protect && protocol2);
+    assert(fido_cbor_info_maxlargeblob(info) == 4096);
+    fido_cbor_info_free(&info);
+    assert(fido_dev_supports_credman(dev) && fido_dev_supports_permissions(dev));
+
+    unsigned char salt[64], a[64], b[64], d[64];
+    memset(salt, 0x42, sizeof salt);
+    fido_cred_t *cred = lib_make("lib.example", "heidi", false, FIDO_EXT_HMAC_SECRET);
+    assert(lib_hmac(cred, salt, 32, FIDO_OPT_TRUE, a) == 32);
+    assert(lib_hmac(cred, salt, 32, FIDO_OPT_TRUE, b) == 32 && memcmp(a, b, 32) == 0);
+    /* Every touch is a fingerprint check, so UV is set and the UV secret is used. */
+    assert(lib_hmac(cred, salt, 32, FIDO_OPT_OMIT, d) == 32 && memcmp(a, d, 32) == 0);
+    salt[0] ^= 1;
+    assert(lib_hmac(cred, salt, 32, FIDO_OPT_TRUE, b) == 32 && memcmp(a, b, 32) != 0);
+    fido_cred_free(&cred);
+
+    if (LIB_CREDMAN) {
+        test_lib_credman();
+    } else {
+        puts("libfido2 older than 1.15 sends only the preview command 0x41: "
+             "credential management through libfido2 not tested");
+    }
 
     fido_cred_t *kim = fido_cred_new();
     CHECK(fido_cred_set_type(kim, COSE_ES256), FIDO_OK);
@@ -1364,11 +1374,13 @@ static void test_libfido2(void)
     CHECK(fido_dev_make_cred(dev, kim, NULL), FIDO_OK);
     CHECK(fido_cred_verify_self(kim), FIDO_OK);
     assert(fido_cred_prot(kim) == FIDO_CRED_PROT_UV_REQUIRED);
-    rk = fido_credman_rk_new();
-    CHECK(fido_credman_get_dev_rk(dev, "prot.example", rk, NULL), FIDO_OK);
-    assert(fido_credman_rk_count(rk) == 1 &&
-           fido_cred_prot(fido_credman_rk(rk, 0)) == FIDO_CRED_PROT_UV_REQUIRED);
-    fido_credman_rk_free(&rk);
+    if (LIB_CREDMAN) {
+        fido_credman_rk_t *rk = fido_credman_rk_new();
+        CHECK(fido_credman_get_dev_rk(dev, "prot.example", rk, NULL), FIDO_OK);
+        assert(fido_credman_rk_count(rk) == 1 &&
+               fido_cred_prot(fido_credman_rk(rk, 0)) == FIDO_CRED_PROT_UV_REQUIRED);
+        fido_credman_rk_free(&rk);
+    }
     fido_cred_free(&kim);
 
     fido_cred_t *lea = lib_make("blobs.example", "lea", true, FIDO_EXT_LARGEBLOB_KEY);
@@ -1394,12 +1406,14 @@ static void test_libfido2(void)
            memcmp(fido_assert_largeblob_key_ptr(ga, 0), key, 32) == 0);
     fido_assert_free(&ga);
 
-    rk = fido_credman_rk_new();
-    CHECK(fido_credman_get_dev_rk(dev, "blobs.example", rk, NULL), FIDO_OK);
-    assert(fido_credman_rk_count(rk) == 1 &&
-           fido_cred_largeblob_key_len(fido_credman_rk(rk, 0)) == 32 &&
-           memcmp(fido_cred_largeblob_key_ptr(fido_credman_rk(rk, 0)), key, 32) == 0);
-    fido_credman_rk_free(&rk);
+    if (LIB_CREDMAN) {
+        fido_credman_rk_t *rk = fido_credman_rk_new();
+        CHECK(fido_credman_get_dev_rk(dev, "blobs.example", rk, NULL), FIDO_OK);
+        assert(fido_credman_rk_count(rk) == 1 &&
+               fido_cred_largeblob_key_len(fido_credman_rk(rk, 0)) == 32 &&
+               memcmp(fido_cred_largeblob_key_ptr(fido_credman_rk(rk, 0)), key, 32) == 0);
+        fido_credman_rk_free(&rk);
+    }
 
     CHECK(fido_dev_largeblob_remove(dev, key, 32, NULL), FIDO_OK);
     CHECK(fido_dev_largeblob_get(dev, key, 32, &out, &out_len), FIDO_ERR_NOTFOUND);

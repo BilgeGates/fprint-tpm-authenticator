@@ -36,6 +36,10 @@ linked only into the `fpta-signer-test` binary. That binary is never installed a
 signer has no option to skip verification. The tests run the real `fptad` between
 libfido2 and the test signer.
 
+With libfido2 older than 1.15, which sends only the preview credential management
+command, the credential management part through libfido2 is left out; the raw requests
+still cover it.
+
 ## Fuzzing
 
 ```sh

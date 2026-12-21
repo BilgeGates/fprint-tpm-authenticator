@@ -5,7 +5,7 @@ set -euo pipefail
 
 migrate=$(realpath "$1")
 if [[ ${FPTA_MIGRATE_NS:-} != 1 ]]; then
-    if ! unshare --map-root-user --map-auto --mount --fork true 2>/dev/null; then
+    if ! unshare --map-root-user --map-auto --mount --fork true >/dev/null 2>&1; then
         echo "no user namespace with subordinate ids (newuidmap): skipped"
         exit 77
     fi

@@ -15,7 +15,7 @@ and never leave it. It works with passkeys and with security-key second factors.
 - `hmac-secret` extension, for PRF and encryption keys in browsers and password managers
 - `credProtect` levels 1 to 3, `largeBlobKey` and `authenticatorLargeBlobs` (4 KiB)
 - U2F (CTAP1) registration and authentication, for sites and tools that still use it
-- Passkey management from the browser or `fido2-token`: list, rename, delete
+- Passkey management from the browser or `fido2-token` (libfido2 1.15 or later): list, rename, delete
 - ES256 keys bound to the TPM (`fixedTPM`, non-exportable)
 - Discoverable credentials (passkeys), up to 100
 - A confirmation window for each operation: it names the site, shows the sensor's

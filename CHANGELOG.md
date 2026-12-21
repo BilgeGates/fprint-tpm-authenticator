@@ -13,6 +13,8 @@
   certificate per registration. `getInfo` lists `U2F_V2`.
 - `fpta-hw-check` covers U2F; `fpta-security-check` checks the signer's isolation and
   sends it malformed records.
+- Cancelling in the window while the reader was still starting released it without
+  `VerifyStop`; the verification is now stopped first.
 - Signer protocol and `fpta-migrate` tests; fuzzing covers U2F; mutation test with
   45 mutants.
 - CTAP 2.1: `FIDO_2_1` in `getInfo`, PIN/UV auth protocols one and two,
