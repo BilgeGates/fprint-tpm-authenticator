@@ -86,7 +86,7 @@ fpta-sleep-check      # sign-in across suspend, during suspend and with a busy r
 They are installed from `tools/`. `fpta-security-check` sends 20,000 hostile HID reports to the live device and checks
 that the daemon keeps working.
 
-## Results for the unreleased tree
+## Results for 0.3.0
 
 | Check | Result |
 | --- | --- |
@@ -99,6 +99,9 @@ that the daemon keeps working.
 | `fpta-hw-check` on hardware | 20 / 20 |
 | `fpta-security-check` on hardware | 29 / 29 |
 | `fpta-sleep-check` on hardware | 11 / 11 |
+
+The hardware checks ran before the last fix (cancelling while the reader starts),
+which is covered by the `fprintd_client` test.
 
 ## Results for 0.2.0
 

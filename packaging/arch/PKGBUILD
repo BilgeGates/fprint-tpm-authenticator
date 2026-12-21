@@ -1,6 +1,6 @@
 # Builds the working tree. Release packages use packaging/aur.
 pkgname=fprint-tpm-authenticator
-pkgver=0.2.0
+pkgver=0.3.0
 pkgrel=1
 pkgdesc="FIDO2 security key for Linux browsers using a fingerprint reader and TPM 2.0"
 arch=('x86_64')

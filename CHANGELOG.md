@@ -1,6 +1,6 @@
 # Changelog
 
-## Unreleased
+## 0.3.0 - 2026-12-21
 
 - The CTAP2 engine, the TPM access, the state and the fingerprint check moved into
   `fpta-signer`, which runs as the system user `fpta`, one process per connection.
