@@ -100,8 +100,9 @@ that the daemon keeps working.
 | `fpta-security-check` on hardware | 29 / 29 |
 | `fpta-sleep-check` on hardware | 11 / 11 |
 
-The hardware checks ran before the last fix (cancelling while the reader starts),
-which is covered by the `fprintd_client` test.
+`fpta-hw-check` was repeated on the released version. The security and sleep checks
+ran before the last fix (cancelling while the reader starts), which is covered by the
+`fprintd_client` test.
 
 ## Results for 0.2.0
 
