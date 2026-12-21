@@ -12,7 +12,7 @@ jobs:
       matrix:
         sanitizers: ["OFF", "ON"]
     steps:
-      - run: pacman -Syu --noconfirm git cmake tpm2-tss libcbor openssl systemd libfido2 swtpm dbus qt6-base
+      - run: pacman -Syu --noconfirm git cmake tpm2-tss libcbor openssl systemd libfido2 swtpm dbus qt6-base python
       - uses: actions/checkout@v4
       - run: cmake -S . -B build -DFPTA_ENABLE_SANITIZERS=${{ matrix.sanitizers }}
       - run: cmake --build build --parallel
@@ -24,7 +24,7 @@ jobs:
       - uses: actions/checkout@v4
       - run: >
           sudo apt-get update && sudo apt-get install -y cmake pkg-config libtss2-dev
-          libcbor-dev libssl-dev libsystemd-dev libfido2-dev swtpm dbus qt6-base-dev
+          libcbor-dev libssl-dev libsystemd-dev libfido2-dev swtpm dbus qt6-base-dev uidmap
       - run: cmake -S . -B build
       - run: cmake --build build --parallel
       - run: ctest --test-dir build --output-on-failure
